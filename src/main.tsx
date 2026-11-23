@@ -1,3 +1,4 @@
+import { registerPublicServiceWorker } from './registerPublicSW';
 /**
  * Snapify
  * © 2026 NOVALABS WEB DESIGN — Tunisie
@@ -14,3 +15,5 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </SiteConfigProvider>
 );
+
+registerPublicServiceWorker();

@@ -24,8 +24,7 @@ import {
   ShieldAlert,
   Store,
   Users,
-  type LucideIcon,
-} from 'lucide-react';
+  type LucideIcon, Bell } from 'lucide-react';
 import type { Permission } from '../../../server/cms/permissions';
 
 export interface NavItem {
@@ -87,6 +86,7 @@ export const NAV: { title?: string; items: NavItem[] }[] = [
       { to: '/general', label: 'Informations', icon: Globe2, perms: ['site.general'], keywords: 'téléphone adresse email société' },
       { to: '/maintenance', label: 'Maintenance', icon: ShieldAlert, perms: ['site.maintenance', 'settings.manage'], keywords: 'mode maintenance hors ligne' },
       { to: '/settings', label: 'Paramètres', icon: Settings, perms: ['settings.manage'], keywords: 'cookies url analytics smtp e-mail sécurité limites quotas rétention 2fa' },
+      { to: '/notifications', label: 'Notifications', icon: Bell, perms: ['settings.manage'], keywords: 'push alertes notifications mobile appareils' },
       { to: '/users', label: 'Utilisateurs', icon: Users, perms: ['users.view', 'audit.view'], keywords: 'comptes rôles accès permissions invitations journal activité' },
     ],
   },

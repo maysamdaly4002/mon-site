@@ -40,6 +40,8 @@ const LABELS: Record<string, [string, Tone?]> = {
   'role.update': ['Rôle modifié', 'warning'],
   'role.reset': ['Rôle réinitialisé', 'warning'],
   'role.delete': ['Rôle supprimé', 'danger'],
+  'settings.push': ['Réglages des notifications modifiés'],
+  'push.device_remove': ['Appareil de notification retiré'],
   'settings.system': ['Paramètres avancés modifiés', 'warning'],
   'settings.smtp_test': ['Test d’envoi d’e-mail'],
   'settings.retention_run': ['Purge des données', 'warning'],

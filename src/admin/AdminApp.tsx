@@ -40,6 +40,7 @@ const BrandingPage = lazy(() => import('./pages/BrandingPage'));
 const GeneralPage = lazy(() => import('./pages/GeneralPage'));
 const MaintenancePage = lazy(() => import('./pages/MaintenancePage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const NotificationSettings = lazy(() => import('./push/NotificationSettings'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 
@@ -135,6 +136,7 @@ const router = createBrowserRouter(
         { path: 'general', element: g('/general', <GeneralPage />) },
         { path: 'maintenance', element: g('/maintenance', <MaintenancePage />) },
         { path: 'settings', element: g('/settings', <SettingsPage />) },
+        { path: 'notifications', element: g('/notifications', <NotificationSettings />) },
         { path: 'users', element: g('/users', <UsersPage />) },
         { path: 'profile', element: g('/profile', <ProfilePage />) },
         { path: '*', element: <Navigate to="/" replace /> },
