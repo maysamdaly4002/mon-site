@@ -11,6 +11,7 @@ import type { AdminUser, CmsSnapshot } from '../cms/types';
 import { SUPERADMIN_ROLE } from '../cms/permissions';
 import { pendingRequirements, permissionsOf } from '../middleware/adminAuth';
 import { renderEmail, sendMail } from '../mail';
+import { notifyAdmins } from '../push';
 import { clientIp, describeUserAgent } from './ip';
 import { createSession, hasUsedIp, sessionTtlMs } from './sessions';
 
@@ -92,6 +93,11 @@ export async function startSession(req: Request, s: CmsSnapshot, user: AdminUser
   });
   const fresh = updated.users.find((u) => u.id === user.id)!;
   if (!knownIp) {
+    void notifyAdmins({
+      event: 'security.login_new',
+      title: 'Connexion depuis une nouvelle adresse IP',
+      body: `${fresh.name} · ${describeUserAgent(userAgent)} · ${ip}`,
+    });
     void sendSecurityAlert(s, fresh, 'Nouvelle connexion à votre compte', [
       `Appareil : ${describeUserAgent(userAgent)}`,
       `Adresse IP : ${ip}`,
@@ -114,6 +120,7 @@ export async function sendSecurityAlert(s: CmsSnapshot, user: AdminUser, title: 
 
 /** Prévient les adresses de notification lors des créations / suppressions de comptes. */
 export async function notifyAccountChange(s: CmsSnapshot, title: string, lines: string[]) {
+  void notifyAdmins({ event: 'account.changed', title, body: lines.join(' · ') });
   const to = s.system.notifications.adminEmails;
   if (!s.system.notifications.accountChanges || !to.length) return;
   const { html, text } = renderEmail(s, { title, intro: `Modification des accès à l’administration de ${s.branding.siteName}.`, lines });

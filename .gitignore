@@ -11,3 +11,10 @@ marketplace/
 layout.txt
 crm-context.txt
 crm-sdk.txt
+*.bak
+report.txt
+context*.txt
+pwa/
+pwa.zip
+patch-push.mjs
+patch-public-pwa.mjs
