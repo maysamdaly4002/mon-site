@@ -24,6 +24,7 @@ import { clientIp } from './server/security/ip';
 import { createAdminAccountRouter } from './server/routes/adminAccount';
 import { createAdminUsersRouter } from './server/routes/adminUsers';
 import { createAdminSystemRouter } from './server/routes/adminSystem';
+import { createAdminPushRouter } from './server/routes/adminPush';
 import { closeDb, runMigrations } from './server/db/client';
 import { apiErrorHandler } from './server/http';
 import { initModules } from './server/modules/manager';
@@ -32,6 +33,8 @@ import { isLegacyClientHost, legacyClientRedirectUrl, resolveAppHost } from './s
 import { resolveGeoFromIp } from './server/geoip';
 import { isCmsAppDistro } from './server/distro';
 import { Router } from 'express';
+import compression from 'compression';
+
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -125,6 +128,7 @@ function injectDistroScript(html: string, cmsOnly: boolean): string {
 
 async function startServer() {
   const app = express();
+  app.use(compression());
   const PORT = Number(process.env.PORT) || 3000;
   const cmsOnly = isCmsAppDistro();
   if (cmsOnly) console.log('[distro] mode CMS (create-snapify-app) — sans marketplace / community / landing');
@@ -377,6 +381,7 @@ async function startServer() {
   app.use('/api/admin', createAdminAccountRouter());
   app.use('/api/admin', createAdminUsersRouter());
   app.use('/api/admin', createAdminSystemRouter());
+  app.use('/api/admin', createAdminPushRouter());
   app.use('/api/admin', createModulesAdminRouter());
   app.use('/api/admin', createAdminCmsRouter());
   app.use(createSeoPublicRouter());
