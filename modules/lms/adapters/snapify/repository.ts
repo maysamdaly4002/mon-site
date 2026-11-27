@@ -49,6 +49,7 @@ export function snapifyRepository(collection: CollectionFactory): LmsRepository 
   const repo: LmsRepository = {
     users: t('users'), courses: t('courses'), chapters: t('chapters'), lessons: t('lessons'), quizzes: t('quizzes'), questions: t('questions'),
     enrollments: t('enrollments'), progressions: t('progressions'), tentatives: t('tentatives'), certificats: t('certificats'),
+    invitations: t('invitations'), fichiers: t('fichiers'), fichierChunks: t('fichier_chunks'), audit: t('audit_log'),
     async transaction(fn) { return fn(repo); },
   };
   return repo;

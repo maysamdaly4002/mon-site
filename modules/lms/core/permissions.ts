@@ -1,12 +1,12 @@
 import { forbidden } from './errors';
 import type { Actor, Course, Role } from './types';
 
-export type Permission = 'read' | 'course.write' | 'enroll.manage' | 'learn' | 'users.manage';
+export type Permission = 'read' | 'course.write' | 'enroll.manage' | 'learn' | 'users.manage' | 'users.invite' | 'audit.read';
 const PERMS: Record<Role, ReadonlySet<Permission>> = {
-  admin: new Set<Permission>(['read', 'course.write', 'enroll.manage', 'learn', 'users.manage']),
-  instructeur: new Set<Permission>(['read', 'course.write', 'enroll.manage', 'learn']), // ses propres cours uniquement (voir canManageCourse)
+  admin: new Set<Permission>(['read', 'course.write', 'enroll.manage', 'learn', 'users.manage', 'users.invite', 'audit.read']),
+  instructeur: new Set<Permission>(['read', 'course.write', 'enroll.manage', 'learn', 'users.invite']), // ses propres cours uniquement (voir canManageCourse)
   apprenant: new Set<Permission>(['read', 'learn']),
-  auditeur: new Set<Permission>(['read']), // lecture seule
+  auditeur: new Set<Permission>(['read', 'audit.read']), // lecture seule
 };
 export const can = (a: Actor, p: Permission) => PERMS[a.role]?.has(p) ?? false;
 /** Administrateur : tous les cours ; instructeur : seulement les siens. */

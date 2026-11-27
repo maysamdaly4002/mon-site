@@ -1,6 +1,6 @@
 {
   "name": "snapify-lms",
-  "version": "1.2.1",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "Module LMS (Learning Management System) pour Snapify : cours, leçons, inscriptions, progression, quiz et certificats vérifiables.",
@@ -15,8 +15,9 @@
   },
   "dependencies": {
     "pg": "^8.13.0",
-    "read-excel-file": "^5.8.0",
-    "zod": "^3.25.76"
+    "zod": "^3.23.8",
+    "pdfjs-dist": "^6.2.108",
+    "read-excel-file": "^5.8.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

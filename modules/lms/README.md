@@ -10,7 +10,7 @@ docker compose up -d                       # PostgreSQL (ou une base Neon : DATA
 npm install
 export DATABASE_URL=postgresql://lms:lms@localhost:5432/lms   # PowerShell : $env:DATABASE_URL="…"  ·  cmd : set DATABASE_URL=…
 npm run db:migrate && npm run db:seed
-export LMS_JWT_SECRET=une-longue-valeur-aleatoire-de-32-caracteres-ou-plus && npm start   # API sur http://localhost:3000/api
+export LMS_JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))") && npm start   # API sur http://localhost:3000/api
 ```
 
 `npm run check` (contrôle des types + tests). `npm test` fonctionne sans base de données ; avec `TEST_DATABASE_URL`, les tests propres à PostgreSQL s'exécutent aussi.
@@ -37,6 +37,16 @@ Même présentation que le module CRM : en-tête de page avec actions, **barre d
 - **Import CSV / Excel** (page *Inscriptions et suivi*) : colonnes `Nom`, `Prénom` (facultative), `E-mail` ; `.csv` (séparateur `,` ou `;`) ou `.xlsx` (1re feuille). 1 000 lignes maximum, cours publié obligatoire. Mêmes règles que l'inscription manuelle ; les doublons (déjà inscrit ou répété dans le fichier) et les lignes invalides sont listés dans un rapport, jamais réinscrits. Via l'API : `POST /inscriptions/import` avec `dryRun: true` pour valider sans écrire.
 - **Export CSV** : suivi (par cours ou tous les cours) et certificats ; les cellules commençant par `=`, `+`, `-`, `@` sont neutralisées (injection de formules Excel).
 - La lecture des `.xlsx` utilise `read-excel-file` (déjà présent dans le module CRM) : lancez `npm install` pour mettre à jour `package-lock.json`.
+
+## E-mail d'invitation personnalisable
+
+Page *Invitations* → *Inviter quelqu'un* → **Message de l'e-mail** : « Message standard » (automatique, FR / EN / AR) ou « Personnaliser le message ».
+- **Trois façons d'écrire** : *Éditeur* (gras, italique, titre, liste, lien), *HTML* (code), ou **Importer un fichier** (`.html`, `.htm`, `.txt` ; 300 Ko maximum). L'onglet *Aperçu* montre l'e-mail exact (valeurs d'exemple), sans rien envoyer.
+- **Champs** remplacés à l'envoi, dans l'objet comme dans le message : `{nom}` `{email}` `{motdepasse}` `{lien}` `{cours}` `{plateforme}` `{invitepar}` `{role}` `{expiration}`. Les valeurs sont échappées (aucun HTML injecté par un nom ou un titre de cours).
+- **Mot de passe** : quand le module crée le compte, le message doit contenir `{motdepasse}` (sinon l'envoi est refusé : la personne ne pourrait pas se connecter). Dans Snapify (l'apprenant crée son compte sur le site) ce champ est facultatif.
+- **Sécurité** : scripts, cadres, formulaires, gestionnaires `onclick…` et adresses `javascript:` sont retirés côté serveur ; l'aperçu s'affiche dans un cadre isolé (`sandbox`).
+- « Renvoyer » réutilise le message enregistré avec l'invitation (nouveau mot de passe). PostgreSQL : `npm run db:migrate` (migration `008_invitation_message.sql`).
+- API : `GET /invitation/modele?langue=fr` (modèle standard à modifier), `POST /invitation/apercu`, et `sujet` + `message` dans `POST /invitation/add`.
 
 ## Certificat PDF
 
@@ -78,6 +88,67 @@ Une leçon a un **contenu principal** (texte, vidéo ou lien, comme avant) et un
 - **Accès** : comme le texte des leçons, les médias ne sont envoyés qu'aux inscrits, aux gestionnaires du cours et aux auditeurs. Un visiteur voit seulement le **nombre** de médias de chaque leçon (`nbMedias`), jamais leurs adresses.
 - **Sécurité** : chaque adresse doit commencer par `https://` (aucun `http:`, `javascript:`, `data:`…), vérifiée par zod **et** par la base (contrainte SQL `lessons_medias_valid`) ; titres débarrassés de tout HTML ; une seule leçon reste à terminer, quel que soit le nombre de médias.
 - **Mise à jour depuis la 1.0.0** : lancez `npm run db:migrate` (migration `002_lesson_medias.sql` : colonne `medias`, `'[]'` pour les leçons existantes). Dans Snapify (collections JSON), rien à migrer : une leçon sans champ `medias` est lue comme n'en ayant aucun. Réinstallez ensuite le paquet du module (version 1.1.0).
+
+## Quiz par chapitre et quiz final (1.3.0)
+
+Chaque chapitre peut avoir **son quiz** (facultatif) ; le cours a en plus **un quiz final**. Règles, appliquées par le serveur :
+
+- le quiz d'un chapitre se débloque quand l'apprenant a terminé **les leçons de ce chapitre** ;
+- le quiz final se débloque quand **toutes les leçons** sont terminées **et** que chaque quiz de chapitre (ayant des questions) est réussi ;
+- chaque quiz a son **seuil de réussite (70 % par défaut)** et son nombre de tentatives ; la **meilleure tentative** est retenue ;
+- le **certificat** est délivré quand toutes les leçons sont faites et que **chaque quiz (chapitres + final) a atteint son seuil** ;
+- un apprenant déjà « terminé » le reste si le formateur ajoute des quiz ensuite ; un chapitre archivé emporte son quiz ;
+- anciens cours : le quiz existant devient automatiquement le quiz final (migration `004`) ; les anciens appels (`/quiz/save` sans `chapterId`, `/question/save` avec `courseId`, `/quiz/soumettre` sans `quizId`) continuent de viser le quiz final.
+
+Routes : `POST /quiz/save {courseId, chapterId?}`, `POST /question/save {quizId}`, `POST /public/quiz/soumettre {enrollmentId, quizId}`. Le résumé d'inscription contient `quizzes[]` (état de chaque quiz : `debloque`, `reussi`, `meilleurScore`, `restantes`).
+
+## Contenu principal en fichier (PDF / Word) et aperçus (1.4.0)
+
+- **Nouveau type de leçon « Fichier (PDF, Word, PowerPoint ou vidéo) »** : le contenu principal de la leçon est un PDF (25 Mo max), un Word `.docx` (15 Mo max), un PowerPoint `.pptx` (25 Mo max) ou une vidéo MP4/MOV/WebM (100 Mo max) téléversé, au lieu d'un texte ou d'une adresse. `contenu` y contient l'identifiant du fichier ; le service vérifie qu'il appartient au cours, que le téléversement est terminé et que le type est bien PDF, Word, PowerPoint ou vidéo. Dans l'éditeur, une nouvelle leçon n'a plus que ce type de contenu principal (les anciennes leçons texte / vidéo / lien restent modifiables). Le fichier se remplace à la modification de la leçon.
+- **Aperçus dans l'éditeur de cours** : bouton « Aperçu » sur chaque leçon, « Aperçu du chapitre » sur chaque chapitre (toutes les leçons dans l'ordre de l'apprenant) et « Aperçu » dans le formulaire de leçon (avant d'enregistrer). Même rendu que le lecteur de l'apprenant ; rien n'est enregistré ni compté dans la progression.
+- **Mise à jour** : lancez `npm run db:migrate` (migration `006_lesson_main_file.sql` : autorise le type `fichier`). Dans Snapify, rien à migrer.
+
+## Fichiers téléversés (1.3.0)
+
+Une leçon peut contenir des **fichiers** en plus des liens : vidéo (MP4, MOV, WebM — 100 Mo), PDF (25 Mo), Word `.docx` (15 Mo), images PNG/JPG/GIF/WebP (5 Mo). Les limites se changent par `fileLimits` (options du service).
+
+- **Envoi par morceaux de 256 Kio** : `POST /fichier/init` → `/fichier/chunk` (répété, un morceau renvoyé écrase l'ancien : l'envoi reprend sans doublon) → `/fichier/finish`. L'interface affiche la progression et réessaie 3 fois chaque morceau.
+- **Contrôles à la fin de l'envoi** : le type vient de l'extension (le type MIME du navigateur n'est jamais cru) ; la **signature du contenu** doit correspondre (un `.exe` renommé en `.pdf` est refusé ; un `.docx` doit contenir `word/document.xml`) ; SVG, HTML, scripts et exécutables sont refusés ; empreinte SHA-256 enregistrée ; une fonction `scan` (antivirus) peut être branchée dans les options du service.
+- **Lecture réservée** : `GET /fichier/lire` (ou `/public/fichier/lire`) vérifie l'inscription **à chaque morceau** ; un non-inscrit ne reçoit ni le fichier ni le média dans le contenu de la leçon.
+- **Lecture dans la page, sans téléchargement** (1.5.0) : les fichiers téléversés s'affichent dans la leçon, sans bouton « Télécharger ».
+  - **PDF** : visionneuse intégrée (pdf.js) page par page — précédente / suivante / numéro de page / zoom — sans la barre d'outils du navigateur (donc sans téléchargement ni impression). pdf.js n'est chargé qu'à l'ouverture d'un PDF. Dépendance : `pdfjs-dist` (build « legacy », compatible avec les navigateurs qui n'ont pas encore les fonctions JavaScript les plus récentes).
+  - **Vidéo** : lecteur sans bouton de téléchargement, sans image dans l'image ni menu clic droit (chargée au clic : jusqu'à 100 Mo). Bouton **Annuler le chargement** pendant le chargement et **Fermer la vidéo** ensuite : la lecture s'arrête et la mémoire est libérée. **Image** : non glissable.
+  - **Word et PowerPoint** : **texte** des paragraphes / des diapositives (« Diapositive N » puis le texte) ; la mise en forme, les images et les animations ne sont pas conservées.
+  - Clic droit, sélection et glisser-déposer sont bloqués dans la visionneuse, qui est masquée à l'impression. Les certificats PDF restent téléchargeables (c'est leur raison d'être).
+  - **Limite** : ce qui s'affiche à l'écran peut toujours être copié (capture d'écran, outils de développement du navigateur). Ces mesures retirent les moyens ordinaires de télécharger ; pour protéger un contenu contre un copiste déterminé, il faut un service de vidéo à protection DRM.
+- Stockage : les morceaux sont gardés en base (base64) — simple et sans service externe, adapté à des fichiers de quelques dizaines de Mo.
+
+## Invitations par e-mail (1.3.0)
+
+Page « Invitations » (administrateur ; formateur pour ses propres cours). Pour inviter : nom, e-mail, rôle, cours, langue de l'e-mail (français, anglais, arabe).
+
+- **API autonome** : le compte est créé avec un **mot de passe temporaire** (aléatoire cryptographique, 14 signes, haché en base — seul l'e-mail le contient, jamais l'API ni les journaux), valable **7 jours** ; à la première connexion la session est **limitée au changement de mot de passe** (10 caractères, lettre + chiffre), puis le compte devient actif et l'invitation « acceptée ».
+- **Droits** : l'administrateur invite tous les rôles ; un formateur n'invite que des **apprenants**, dans **ses** cours publiés. E-mail déjà connu : la personne est **inscrite** aux cours, sans doublon ni nouveau mot de passe. Liste blanche de domaines facultative.
+- **Suivi** : envoyée / e-mail non envoyé / expirée / acceptée / annulée ; **Renvoyer** = nouveau mot de passe (l'ancien est invalidé) et nouveau délai ; **Annuler** = le compte ne peut plus se connecter.
+- **Envoi** via **Brevo** (API HTTP, sans dépendance) : variables `BREVO_API_KEY`, `LMS_SENDER_EMAIL` (+ `LMS_SENDER_NAME`, `LMS_LOGIN_URL`, `LMS_PLATFORM_NAME`, `LMS_ALLOWED_DOMAINS`). Sans clé, inviter est refusé avec un message clair et rien n'est créé.
+- **Dans Snapify** les apprenants créent leur compte sur le site (Espace client) : le module **ne crée pas de compte ni de mot de passe**. L'e-mail invite la personne à créer son compte **avec la même adresse** ; ses cours sont déjà réservés (réglage `linkByEmail`). Réglages du module : clé Brevo, adresse et nom d'expédition, domaines autorisés.
+
+## Journal d'audit (1.4.0)
+
+Chaque action d'administration réussie laisse une ligne dans le journal : **qui** (identifiant, nom, rôle), **quoi** (`action`, `cible`, `cibleId`), **quel cours**, un court **détail**, **quand**. Rien n'y est jamais modifié ni supprimé (écriture seule, y compris en SQL direct sur PostgreSQL) et aucun mot de passe n'y figure.
+
+| Action | Déclenchée par |
+|---|---|
+| `cours.creer`, `cours.modifier`, `cours.statut` | création, modification, publication / archivage d'un cours |
+| `chapitre.archiver`, `lecon.archiver`, `question.archiver` | archivage |
+| `quiz.enregistrer` | création ou réglage d'un quiz (seuil, tentatives) |
+| `inscription.ajouter` | inscription d'un apprenant par un formateur ou un administrateur |
+| `utilisateur.creer` | création d'un compte |
+| `invitation.envoyer`, `invitation.renvoyer`, `invitation.annuler` | invitations |
+
+- **Lecture** : `GET /audit?courseId=&action=&limit=` (100 par défaut, 500 au plus), du plus récent au plus ancien ; réservée à l'**administrateur** et à l'**auditeur** (permission `audit.read`).
+- **Mise à jour depuis la 1.3.0** : lancez `npm run db:migrate` (migration `005_audit_log.sql`, table nouvelle : rien à convertir). Dans Snapify, rien à migrer : la collection `audit_log` se crée à la première écriture.
+- **Limites de cette version** : pas encore d'écran (API seulement) ; les changements de notes et la révocation de certificat n'existent pas encore, ils s'ajouteront à ce journal quand ils seront créés ; dans Snapify (collections sans transaction), une panne entre l'action et son entrée de journal laisserait l'action sans trace.
 
 ## Séances en direct (Google Meet) et avis des apprenants
 
@@ -123,7 +194,7 @@ Un plan en 5 étapes (avis → analyse → améliorations → test → répétit
 | `admin` | tout, y compris créer des comptes ; suit aussi des cours |
 | `instructeur` | créer des cours et gérer **uniquement les siens** (contenu, quiz, inscriptions, progression, certificats de ses cours) |
 | `apprenant` | voir les cours publiés, s'inscrire, suivre ses cours, passer les quiz, télécharger ses certificats ; ne voit que ses inscriptions |
-| `auditeur` | lecture seule sur tout |
+| `auditeur` | lecture seule sur tout, y compris le journal d'audit |
 
 Un seul point de contrôle (`core/permissions.ts`) vérifie le rôle **et** le périmètre (le cours est-il à ce formateur ?). Un brouillon est « introuvable » pour qui n'a aucun droit dessus ; le contenu des leçons n'est donné qu'aux inscrits et aux gestionnaires.
 
@@ -162,6 +233,20 @@ Dans Docker : `docker compose --profile api run --rm -e ADMIN_EMAIL=… -e ADMIN
 - Dans Snapify, les collections JSON n'ont ni transactions ni contrainte `UNIQUE` : toutes les écritures sont sérialisées par `ctx.lock`, mais la « fin de cours + certificat » n'est pas atomique comme sur PostgreSQL.
 - Les pages publiques dépendent du module « Espace client » pour la connexion ; l'identité qu'il renvoie (`id`, `firstName`, `lastName`, `email`) est lue de façon défensive dans `src/server.ts` — c'est le point à vérifier sur votre site. Après connexion, l'Espace client ne ramène pas forcément à la formation : le module ramène alors l'apprenant à la page qu'il consultait dès qu'il ouvre une page de formation (voir « Retour après connexion »).
 - Un apprenant sans compte ne peut pas passer le quiz lui-même : le formateur saisit ses réponses papier (route d'administration `/quiz/soumettre`, sans interface dédiée).
-- Pas de paiement, forum, e-mails de rappel (ni rappels automatiques avant les séances Meet : le module affiche le lien, il ne crée pas la salle ni n'invite les apprenants), import SCORM, ni interface en arabe. Pas de dépôt de fichiers : les vidéos, images et documents sont des **liens** vers un hébergement externe (YouTube, Vimeo, un espace de stockage en ligne…). Une image s'affiche depuis son site d'origine : si celui-ci bloque l'affichage externe, le lien « Ouvrir l'image en grand » reste disponible. Un lien de partage qui n'est pas un accès direct (page d'aperçu d'un service de stockage, par exemple) s'ouvre dans un nouvel onglet mais ne s'affiche pas dans la page.
+- Pas de paiement, forum, e-mails de rappel (ni rappels automatiques avant les séances Meet : le module affiche le lien, il ne crée pas la salle ni n'invite les apprenants), import SCORM, ni interface en arabe. Les vidéos, images et documents peuvent être des **liens** externes (YouTube, Vimeo…) ou des **fichiers téléversés** (voir plus haut). Une image s'affiche depuis son site d'origine : si celui-ci bloque l'affichage externe, le lien « Ouvrir l'image en grand » reste disponible. Un lien de partage qui n'est pas un accès direct (page d'aperçu d'un service de stockage, par exemple) s'ouvre dans un nouvel onglet mais ne s'affiche pas dans la page.
 - Les leçons ajoutées après la fin d'un cours ne réouvrent pas les inscriptions déjà terminées (le certificat reste valable).
-- Les interfaces (5 pages d'administration, 4 pages publiques) ont été rendues dans jsdom avec des composants et des API simulés (parcours complet, visiteur anonyme et connecté), pas dans un navigateur ni sur un vrai site Snapify.
+- **1.3.0 — à vérifier sur votre site** : (1) dans Snapify, l'envoi Brevo appelle un service externe : le manifeste du module doit déclarer la permission réseau, comme le fait le module newsletter (`snapify.module.json` ne l'ajoute pas, son nom exact n'est pas dans le SDK fourni) ; (2) la lecture de gros fichiers passe par des appels JSON (256 Kio par morceau) : prévoir un stockage objet (S3, R2…) au-delà de quelques dizaines de Mo ; (3) pas de conversion fidèle `.docx` → PDF (nécessite LibreOffice côté serveur) ni de transcodage vidéo ; (4) pas de mot de passe temporaire dans Snapify (voir « Invitations ») ; (5) l'état « e-mail délivré / ouvert » n'est pas suivi (il faudrait les webhooks Brevo). Le cœur, la migration `004`, l'API autonome (connexion, changement de mot de passe, téléversement, invitations, avec un faux Brevo) ont été testés sur PostgreSQL 16 ; les **nouveaux écrans** (téléversement, quiz par chapitre, page Invitations) compilent mais n'ont pas été rendus dans un navigateur.
+- Les interfaces (5 pages d'administration, 4 pages publiques) avaient été rendues dans jsdom avec des composants et des API simulés (parcours complet, visiteur anonyme et connecté), pas dans un navigateur ni sur un vrai site Snapify.
+
+## Sécurité et robustesse (1.5.0)
+
+- **Secret des jetons** : l'API autonome refuse de démarrer si `LMS_JWT_SECRET` est vide, trop court ou reprend une valeur d'exemple.
+- **Sessions** : à chaque requête, le compte est relu en base — un compte annulé ou dont le rôle change perd ses droits immédiatement (le jeton, valable 8 h, ne suffit plus).
+- **Connexion** : temps de réponse identique que l'e-mail existe ou non ; `scrypt` asynchrone (ne bloque plus le serveur) ; limites de débit par (IP + e-mail), par IP et par e-mail. Derrière un reverse proxy, définir `LMS_TRUST_PROXY=1`. La vérification publique d'un certificat est limitée à 20 essais par minute et par adresse.
+- **Mots de passe** : 8 caractères minimum avec une lettre et un chiffre pour un compte créé par un administrateur (10 pour un mot de passe choisi par la personne).
+- **PowerPoint** : `.pptx` limité à 25 Mo, accepté comme contenu principal d'une leçon (migration `007_pptx_files.sql`).
+- **Téléversements** : seul l'auteur d'un envoi (ou un administrateur) peut le terminer.
+- **Texte des leçons et des quiz** : seules les vraies balises HTML sont retirées ; « a < b » ou « x > 3 » restent intacts. Les titres et noms gardent le nettoyage strict.
+- **Écritures** : sérialisées aussi en API autonome (comme `ctx.lock` dans Snapify).
+- **Création de cours en 4 étapes** : *Informations → Contenu → Quiz (facultatif) → Publication*. « Nouveau cours » ouvre l'étape 1 ; les autres sont verrouillées (cadenas) et une étape ne s'ouvre que lorsque **toutes les précédentes sont terminées** : cours créé et informations enregistrées, puis au moins un chapitre avec une leçon, puis l'étape Quiz ouverte (elle peut être passée), puis publication. On ne peut pas quitter une étape avec des modifications non enregistrées ni une leçon en cours d'édition. Le verrouillage est dans l'interface d'administration ; le serveur, lui, accepte toujours les mêmes appels.
+- **Limites connues** : le hash d'un certificat est une empreinte d'intégrité non secrète (elle détecte une modification accidentelle, pas une falsification par quelqu'un qui écrit en base) ; les fichiers sont stockés en base (base64) — au-delà de quelques dizaines de gigaoctets, prévoir un stockage objet.

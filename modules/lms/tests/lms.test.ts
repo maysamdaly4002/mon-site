@@ -207,7 +207,7 @@ test('certificat : délivré une seule fois à la fin, vérifiable publiquement 
 
 test('certificat : toute altération en base est détectée (vérification et PDF refusés)', async () => {
   const repo = memoryRepository();
-  const lms = new LmsService(repo, { jwtSecret: 'x' });
+  const lms = new LmsService(repo, { jwtSecret: 'x', requireQuizzes: false });
   const { course, lessons } = await build(lms);
   const e = await lms.enroll(amel, { courseId: course.id });
   await finishLessons(lms, amel, e.id, lessons);
@@ -418,7 +418,7 @@ test('médias : réservés aux inscrits et aux gestionnaires ; le nombre de méd
 
 test('médias : une leçon créée avant cette fonction (sans champ medias) reste lisible et modifiable', async () => {
   const repo = memoryRepository();
-  const lms = new LmsService(repo, { jwtSecret: 'test-secret' });
+  const lms = new LmsService(repo, { jwtSecret: 'test-secret', requireQuizzes: false });
   const { course, lessons } = await build(lms);
   await repo.lessons.update(lessons[0].id, { medias: undefined } as never); // simule une ancienne ligne
   const d = (await lms.getCourse(instr, course.id)).chapters[0].lessons[0];
@@ -467,7 +467,7 @@ test('vérification publique : le nom de l’organisme est renvoyé s’il est r
   await finishLessons(lms, amel, e.id, lessons);
   const code = (await lms.listCertificats(amel))[0].code;
   const v = await lms.verifyCertificat(code);
-  assert.equal(v.valide && v.organisation, 'Académie Snapify');
+  assert.equal(v.valide && 'organisation' in v ? v.organisation : undefined, 'Académie Snapify');
   assert.equal(JSON.stringify(v).includes('@'), false);
   const sans = await (await makeService({ branding: () => ({ organisation: '   ' }) })).verifyCertificat('CERT-AAAAAAAAAA');
   assert.deepEqual(sans, { valide: false }); // code inconnu : aucun nom d'organisme n'est divulgué

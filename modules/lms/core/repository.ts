@@ -20,6 +20,11 @@ export interface LmsRepository {
   progressions: Table<T.Progression>;
   tentatives: Table<T.Tentative>;
   certificats: Table<T.Certificat>;
+  invitations: Table<T.Invitation>;
+  fichiers: Table<T.Fichier>;
+  fichierChunks: Table<T.FichierChunk>;
+  /** Journal d'audit : on n'y fait qu'insérer et lire. */
+  audit: Table<T.AuditEntry>;
   /** Atomique quand le stockage le permet (PostgreSQL) ; sinon séquentiel. */
   transaction<R>(fn: (repo: LmsRepository) => Promise<R>): Promise<R>;
 }

@@ -7,17 +7,21 @@
  * Connexion / inscription : module « Espace client » (/compte/). Toutes les données passent par les routes publiques du module,
  * qui n'accordent que le rôle « apprenant » (voir src/public-api.ts).
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { fetchFileBlob, mo, type FileMeta } from '../shared/files';
+import { PdfPages, Protected } from '../shared/protected-view';
 import { definePublicModule, isModuleActive, type ModuleApi, type PublicPageProps } from '@snapify/sdk';
 
 type Settings = { catalogTitle?: string; catalogIntro?: string; openEnrollment?: boolean };
 type Props = PublicPageProps<Settings>;
-interface Resume { enrollmentId: string; faites: number; total: number; pourcent: number; leconsFaites: string[]; quiz: { requis: boolean; reussi: boolean; tentatives: number; meilleurScore: number | null; restantes: number | null; seuil: number | null }; termine: boolean; certificatId: string | null }
+interface QuizEtat { quizId: string; kind: 'chapitre' | 'final'; chapterId: string | null; titre: string; requis: boolean; reussi: boolean; debloque: boolean; tentatives: number; meilleurScore: number | null; restantes: number | null; seuil: number }
+interface Resume { enrollmentId: string; quizzes: QuizEtat[]; faites: number; total: number; pourcent: number; leconsFaites: string[]; quiz: { requis: boolean; reussi: boolean; tentatives: number; meilleurScore: number | null; restantes: number | null; seuil: number | null }; termine: boolean; certificatId: string | null }
 interface Course { id: string; titre: string; description: string; niveau: string; statut: string; instructeurNom: string; nbLecons: number; dureeMin: number; inscription: Resume | null; meetUrl?: string; meetHoraire?: string; feedbackUrl?: string }
-type MediaType = 'video' | 'image' | 'document' | 'lien';
-interface Media { type: MediaType; titre: string; url: string }
-interface Lecon { id: string; titre: string; type: 'texte' | 'video' | 'lien'; contenu: string; medias?: Media[]; nbMedias?: number; dureeMin: number }
-interface Detail { course: Course; chapters: { id: string; titre: string; lessons: Lecon[] }[]; quiz: { titre: string; seuil: number; tentativesMax: number; questions: { id: string; enonce: string; choix: string[]; multiple: boolean }[] } | null; inscription: Resume | null }
+type MediaType = 'video' | 'image' | 'document' | 'lien' | 'fichier';
+interface Media { type: MediaType; titre: string; url: string; fichierId?: string; fichier?: FileMeta | null }
+interface Lecon { id: string; titre: string; type: 'texte' | 'video' | 'lien' | 'fichier'; contenu: string; fichier?: FileMeta | null; medias?: Media[]; nbMedias?: number; dureeMin: number }
+interface QuizView { id: string; titre: string; seuil: number; tentativesMax: number; kind: 'chapitre' | 'final'; questions: { id: string; enonce: string; choix: string[]; multiple: boolean }[] }
+interface Detail { course: Course; chapters: { id: string; titre: string; lessons: Lecon[]; quiz: QuizView | null }[]; quiz: QuizView | null; inscription: Resume | null }
 interface Me { customer: { id: string; nom: string } | null; accountsAvailable: boolean; openEnrollment: boolean }
 interface Cert { id: string; code: string; coursTitre: string; apprenantNom: string; delivreAt: string; integre: boolean }
 interface QuizResult { score: number; reussi: boolean; seuil: number; tentative: number; details: { questionId: string; correct: boolean }[] }
@@ -65,9 +69,55 @@ function embedUrl(u: string): string | null {
   return null;
 }
 
-const MEDIA_LINK: Record<MediaType, string> = { video: 'Ouvrir la vidéo dans un nouvel onglet', image: 'Ouvrir l’image en grand', document: 'Ouvrir le document', lien: 'Ouvrir la ressource dans un nouvel onglet' };
+/** Lecture des fichiers téléversés : le serveur vérifie l'inscription à chaque morceau. */
+const FileCtx = createContext<{ load(id: string, i: number): Promise<{ base64: string }>; preview(id: string): Promise<{ paragraphes: string[] }> } | null>(null);
+/** Lecture des fichiers téléversés, SANS téléchargement : vidéo (lecteur sans bouton de téléchargement), PDF (page par page), image, Word et PowerPoint (texte).
+ *  PDF, image, Word et PowerPoint s'affichent dès l'ouverture de la leçon ; la vidéo (jusqu'à 100 Mo) attend un clic. Le serveur contrôle l'accès à chaque morceau. */
+function FileViewerInner({ meta, titre }: { meta: FileMeta; titre: string }) {
+  const ctx = useContext(FileCtx)!;
+  const [url, setUrl] = useState(''); const [bytes, setBytes] = useState<Uint8Array | null>(null); const [pct, setPct] = useState(0); const [busy, setBusy] = useState(false);
+  const [paras, setParas] = useState<string[] | null>(null); const [err, setErr] = useState('');
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const stop = useRef(false); // vrai : l'utilisateur a fermé / annulé la vidéo
+  const blob = () => fetchFileBlob(meta, (i) => ctx.load(meta.id, i), setPct, () => stop.current);
+  /** Décharge la vidéo : arrête la lecture, libère la mémoire (l'adresse du fichier est révoquée) et interrompt un chargement en cours. */
+  const close = () => { stop.current = true; setUrl(''); setPct(0); setErr(''); };
+  const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(''); try { await fn(); } catch (e) { if (!stop.current) setErr(msg(e)); } finally { setBusy(false); } };
+  const show = () => run(async () => {
+    stop.current = false;
+    if (meta.kind === 'docx' || meta.kind === 'pptx') setParas((await ctx.preview(meta.id)).paragraphes);
+    else if (meta.kind === 'pdf') setBytes(new Uint8Array(await (await blob()).arrayBuffer()));
+    else { const b = await blob(); if (!stop.current) setUrl(URL.createObjectURL(b)); }
+  });
+  useEffect(() => { if (meta.kind !== 'video') void show(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = !!(url || bytes || paras);
+  const name = titre || meta.nom;
+  return (
+    <figure className="space-y-2">
+      <figcaption className="text-sm font-medium text-slate-900">{name} <span className="font-normal text-slate-500">({mo(meta.taille)})</span></figcaption>
+      <Protected>
+        {url && meta.kind === 'video' ? <video src={url} controls controlsList="nodownload noplaybackrate" disablePictureInPicture disableRemotePlayback playsInline preload="metadata" onContextMenu={(e) => e.preventDefault()} className="max-h-[28rem] w-full rounded-lg bg-black" /> : null}
+        {url && meta.kind === 'image' ? <img src={url} alt={name} draggable={false} className="max-h-[28rem] w-auto max-w-full rounded-lg border border-slate-200" /> : null}
+        {bytes ? <PdfPages bytes={bytes} title={name} /> : null}
+        {paras ? <div className="max-h-96 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-3 text-sm text-slate-800">{paras.length ? paras.map((t, i) => <p key={i} className={meta.kind === 'pptx' && /^Diapositive \d+$/.test(t) ? 'pt-2 text-xs font-semibold uppercase tracking-wide text-slate-500' : 'whitespace-pre-wrap'}>{t}</p>) : <p className="text-slate-500">Aperçu vide.</p>}<p className="text-xs text-slate-500">Aperçu du texte seulement : la mise en forme et les images ne sont pas conservées.</p></div> : null}
+      </Protected>
+      {busy && !shown && meta.kind !== 'video' ? <p className="text-sm text-slate-500" aria-live="polite">Chargement… {pct} %</p> : null}
+      {err ? <Alert>{err}</Alert> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {meta.kind === 'video' && !url && !busy ? <button type="button" className={btn} onClick={() => void show()}>Lire la vidéo</button> : null}
+        {meta.kind === 'video' && !url && busy ? <button type="button" className={btn2} onClick={close}>Annuler le chargement ({pct} %)</button> : null}
+        {meta.kind === 'video' && url ? <button type="button" className={btn2} onClick={close}>Fermer la vidéo</button> : null}
+        {meta.kind !== 'video' && err && !shown && !busy ? <button type="button" className={btn} disabled={busy} onClick={() => void show()}>Réessayer</button> : null}
+      </div>
+    </figure>
+  );
+}
+/** Remonte à chaque changement de fichier : aucun état (vidéo, page, zoom) ne passe d'une leçon à l'autre. */
+const FileViewer = (p: { meta: FileMeta; titre: string }) => <FileViewerInner key={p.meta.id} {...p} />;
+const MEDIA_LINK: Record<MediaType, string> = { fichier: 'Ouvrir le fichier', video: 'Ouvrir la vidéo dans un nouvel onglet', image: 'Ouvrir l’image en grand', document: 'Ouvrir le document', lien: 'Ouvrir la ressource dans un nouvel onglet' };
 /** Un média complémentaire : vidéo YouTube/Vimeo intégrée, image affichée, document et lien ouverts dans un nouvel onglet. */
 function MediaItem({ media }: { media: Media }) {
+  if (media.type === 'fichier') return media.fichier ? <FileViewer meta={media.fichier} titre={media.titre} /> : <p className="text-sm text-slate-500">Fichier indisponible.</p>;
   const embed = media.type === 'video' ? embedUrl(media.url) : null;
   const caption = media.titre && (media.type === 'image' || media.type === 'video') ? media.titre : '';
   const label = media.titre && (media.type === 'document' || media.type === 'lien') ? media.titre : MEDIA_LINK[media.type];
@@ -80,12 +130,12 @@ function MediaItem({ media }: { media: Media }) {
     </figure>
   );
 }
-/** Contenu d'une leçon pour un inscrit : contenu principal (texte, vidéo ou lien) puis médias complémentaires, dans l'ordre. */
+/** Contenu d'une leçon pour un inscrit : contenu principal (texte, vidéo, lien ou fichier PDF/Word) puis médias complémentaires, dans l'ordre. */
 function LessonBody({ lesson }: { lesson: Lecon }) {
   const embed = lesson.type === 'video' ? embedUrl(lesson.contenu) : null;
   return (
     <div className="space-y-4">
-      {lesson.type === 'texte' ? (lesson.contenu ? <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">{lesson.contenu}</div> : null) : (<>
+      {lesson.type === 'texte' ? (lesson.contenu ? <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">{lesson.contenu}</div> : null) : lesson.type === 'fichier' ? (lesson.fichier ? <FileViewer meta={lesson.fichier} titre={lesson.titre} /> : <p className="text-sm text-slate-500">Fichier indisponible.</p>) : (<>
         {embed ? <div className="aspect-video w-full overflow-hidden rounded-lg"><iframe src={embed} title={lesson.titre} loading="lazy" className="h-full w-full" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" /></div> : null}
         <a href={lesson.contenu} target="_blank" rel="noopener noreferrer" className="inline-block text-sm font-medium text-sky-700 underline">{lesson.type === 'video' ? 'Ouvrir la vidéo dans un nouvel onglet' : 'Ouvrir la ressource dans un nouvel onglet'}</a></>)}
       {(lesson.medias ?? []).map((m, i) => <MediaItem key={i} media={m} />)}
@@ -151,12 +201,43 @@ function Catalogue(p: Props) {
   );
 }
 
+/** Un quiz (de chapitre ou final) : verrouillé tant que ses prérequis ne sont pas remplis ; noté par le serveur. */
+function QuizPanel({ p, quiz, etat, ins, onDone, onCert }: { p: Props; quiz: QuizView; etat: QuizEtat; ins: Resume; onDone: () => Promise<unknown>; onCert: () => void }) {
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  const [answers, setAnswers] = useState<number[][]>([]); const [result, setResult] = useState<QuizResult | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  const qs = quiz.questions;
+  const ans = (i: number) => answers[i] ?? [];
+  const pick = (qi: number, ci: number, multiple: boolean) => setAnswers((prev) => { const n = [...prev]; const c = n[qi] ?? []; n[qi] = multiple ? (c.includes(ci) ? c.filter((x) => x !== ci) : [...c, ci]) : [ci]; return n; });
+  const submit = async () => {
+    setBusy(true); setErr('');
+    try { setResult(await p.api.post<QuizResult>('/public/quiz/soumettre', { enrollmentId: ins.enrollmentId, quizId: quiz.id, reponses: qs.map((_, i) => ans(i)) })); setAnswers([]); await onDone(); requestAnimationFrame(() => scrollToEl(resultRef.current)); }
+    catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  };
+  const lock = etat.kind === 'chapitre' ? 'Terminez les leçons de ce chapitre pour débloquer son quiz.' : 'Terminez toutes les leçons et réussissez les quiz de chapitre pour débloquer le quiz final.';
+  return (
+    <section className={`${card} scroll-mt-4 space-y-3`} aria-label={quiz.titre}>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold text-slate-900">{quiz.titre} <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 align-middle text-xs font-normal text-slate-600">{etat.kind === 'final' ? 'Quiz final' : 'Quiz de chapitre'}</span> <span className="ml-1 rounded-full bg-red-50 px-2 py-0.5 align-middle text-xs font-medium text-red-700">Obligatoire</span></h2>
+        <span className="text-xs text-slate-500">Seuil {quiz.seuil} % · {etat.restantes === null ? 'tentatives illimitées' : `${etat.restantes} tentative(s) restante(s)`}{etat.meilleurScore !== null ? ` · meilleur score ${etat.meilleurScore} %` : ''}</span></div>
+      {err ? <Alert>{err}</Alert> : null}
+      {!etat.debloque ? <p className="text-sm text-slate-600">{lock}</p> : etat.reussi ? <Pill ok>Quiz réussi ({etat.meilleurScore} %)</Pill> : etat.restantes === 0 ? <Alert>Vous n’avez plus de tentative : contactez votre formateur.</Alert> : (<>
+        {qs.map((q, qi) => (
+          <fieldset key={q.id} className="space-y-1 rounded-lg border border-slate-100 p-3 text-sm"><legend className="px-1 font-medium text-slate-900">{qi + 1}. {q.enonce}{q.multiple ? ' (plusieurs réponses)' : ''}</legend>
+            {q.choix.map((c, ci) => <label key={ci} className="flex cursor-pointer items-center gap-2 py-0.5"><input type={q.multiple ? 'checkbox' : 'radio'} name={`${quiz.id}-${q.id}`} className="h-4 w-4" checked={ans(qi).includes(ci)} onChange={() => pick(qi, ci, q.multiple)} />{c}</label>)}
+          </fieldset>))}
+        <button type="button" className={btn} disabled={busy || qs.some((_, i) => !ans(i).length)} onClick={() => void submit()}>Valider mes réponses</button>
+      </>)}
+      {result && <div ref={resultRef} tabIndex={-1} role="status" className={`scroll-mt-4 rounded-lg p-3 text-sm outline-none ${result.reussi ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}><p className="font-semibold">Score : {result.score} % — {result.reussi ? 'réussi 🎉' : `insuffisant (seuil ${result.seuil} %)`} · tentative {result.tentative}</p>
+        <p className="mt-1">{qs.map((q, i) => `${i + 1}. ${result.details.find((x) => x.questionId === q.id)?.correct ? '✓' : '✗'}`).join('   ')}</p>{result.reussi && ins.certificatId ? <button type="button" className={`${btn} mt-3`} onClick={onCert}>Télécharger mon certificat (PDF)</button> : null}</div>}
+    </section>
+  );
+}
+
 // ───────────── Cours ─────────────
 function CoursePage({ p, id }: { p: Props; id: string }) {
   const me = useMe(p.api), d = useLoad(() => p.api.get<Detail>(`/public/cours/detail?id=${encodeURIComponent(id)}`), [id]);
   const [sel, setSel] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
-  const [answers, setAnswers] = useState<number[][]>([]); const [result, setResult] = useState<QuizResult | null>(null);
-  const panelRef = useRef<HTMLElement>(null), quizRef = useRef<HTMLElement>(null), resultRef = useRef<HTMLDivElement>(null), navRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null), quizRef = useRef<HTMLDivElement>(null), navRef = useRef<HTMLElement>(null);
   // Dans un programme long (liste défilante), la leçon active reste visible.
   useEffect(() => {
     const nav = navRef.current, el = nav?.querySelector<HTMLElement>('[aria-current="true"]');
@@ -171,10 +252,8 @@ function CoursePage({ p, id }: { p: Props; id: string }) {
   const all = chapters.flatMap((c) => c.lessons);
   const cur = all.find((l) => l.id === sel) ?? all.find((l) => !ins?.leconsFaites.includes(l.id)) ?? all[0];
   const done = (lid: string) => !!ins?.leconsFaites.includes(lid);
-  const allDone = !!ins && ins.total > 0 && ins.faites === ins.total;
-  const qs = quiz?.questions ?? [];
-  const ans = (i: number) => answers[i] ?? [];
-  const pick = (qi: number, ci: number, multiple: boolean) => setAnswers((prev) => { const n = [...prev]; const c = n[qi] ?? []; n[qi] = multiple ? (c.includes(ci) ? c.filter((x) => x !== ci) : [...c, ci]) : [ci]; return n; });
+  const quizzes = [...chapters.map((c) => c.quiz), quiz].filter((q): q is QuizView => !!q && q.questions.length > 0);
+  const files = { load: (fid: string, i: number) => p.api.get<{ base64: string }>(`/public/fichier/lire?id=${encodeURIComponent(fid)}&index=${i}`), preview: (fid: string) => p.api.get<{ paragraphes: string[] }>(`/public/fichier/apercu?id=${encodeURIComponent(fid)}`) };
   const choose = (lid: string) => { setSel(lid); requestAnimationFrame(() => scrollToEl(panelRef.current)); };
   const idx = cur ? all.findIndex((l) => l.id === cur.id) : -1;
   const prev = idx > 0 ? all[idx - 1] : null, next = idx >= 0 && idx < all.length - 1 ? all[idx + 1] : null;
@@ -182,11 +261,12 @@ function CoursePage({ p, id }: { p: Props; id: string }) {
   const finish = () => {
     const upcoming = [...all.slice(idx + 1), ...all.slice(0, Math.max(idx, 0))].find((l) => !done(l.id) && l.id !== cur!.id);
     void act(() => p.api.post('/public/lecon/terminer', { enrollmentId: ins!.enrollmentId, lessonId: cur!.id })).then(() => {
-      if (upcoming) choose(upcoming.id); else if (quiz && qs.length) requestAnimationFrame(() => scrollToEl(quizRef.current));
+      if (upcoming) choose(upcoming.id); else if (quizzes.length) requestAnimationFrame(() => scrollToEl(quizRef.current));
     });
   };
   const cert = async () => { try { const f = await p.api.get<{ filename: string; base64: string }>(`/public/certificat/pdf?id=${encodeURIComponent(ins!.certificatId!)}`); saveBase64(f.filename, f.base64); } catch (e) { setErr(msg(e)); } };
   return (
+    <FileCtx.Provider value={files}>
     <Shell p={p} me={me.data} title={course.titre}>
       <p className="text-slate-600">{course.description}</p>
       {err ? <Alert>{err}</Alert> : null}
@@ -215,20 +295,9 @@ function CoursePage({ p, id }: { p: Props; id: string }) {
           </>)}
         </section>
       </div>
-      {ins && quiz && qs.length > 0 && (
-        <section ref={quizRef} tabIndex={-1} className={`${card} scroll-mt-4 space-y-3 outline-none`} aria-labelledby="quiz"><div className="flex flex-wrap items-center justify-between gap-2"><h2 id="quiz" className="text-lg font-semibold text-slate-900">{quiz.titre}</h2>
-          <span className="text-xs text-slate-500">Seuil {quiz.seuil} % · {ins.quiz.restantes === null ? 'tentatives illimitées' : `${ins.quiz.restantes} tentative(s) restante(s)`}{ins.quiz.meilleurScore !== null ? ` · meilleur score ${ins.quiz.meilleurScore} %` : ''}</span></div>
-          {!allDone ? <p className="text-sm text-slate-600">Terminez toutes les leçons pour débloquer le quiz.</p> : ins.quiz.reussi ? <Pill ok>Quiz réussi ({ins.quiz.meilleurScore} %)</Pill> : ins.quiz.restantes === 0 ? <Alert>Vous n’avez plus de tentative : contactez votre formateur.</Alert> : (<>
-            {qs.map((q, qi) => (
-              <fieldset key={q.id} className="space-y-1 rounded-lg border border-slate-100 p-3 text-sm"><legend className="px-1 font-medium text-slate-900">{qi + 1}. {q.enonce}{q.multiple ? ' (plusieurs réponses)' : ''}</legend>
-                {q.choix.map((c, ci) => <label key={ci} className="flex cursor-pointer items-center gap-2 py-0.5"><input type={q.multiple ? 'checkbox' : 'radio'} name={q.id} className="h-4 w-4" checked={ans(qi).includes(ci)} onChange={() => pick(qi, ci, q.multiple)} />{c}</label>)}
-              </fieldset>))}
-            <button type="button" className={btn} disabled={busy || qs.some((_, i) => !ans(i).length)} onClick={() => void act(async () => { setResult(await p.api.post<QuizResult>('/public/quiz/soumettre', { enrollmentId: ins.enrollmentId, reponses: qs.map((_, i) => ans(i)) })); }).then(() => requestAnimationFrame(() => scrollToEl(resultRef.current)))}>Valider mes réponses</button>
-          </>)}
-          {result && <div ref={resultRef} tabIndex={-1} role="status" className={`scroll-mt-4 rounded-lg p-3 text-sm outline-none ${result.reussi ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}><p className="font-semibold">Score : {result.score} % — {result.reussi ? 'réussi 🎉' : `insuffisant (seuil ${result.seuil} %)`} · tentative {result.tentative}</p>
-            <p className="mt-1">{qs.map((q, i) => `${i + 1}. ${result.details.find((x) => x.questionId === q.id)?.correct ? '✓' : '✗'}`).join('   ')}</p>{result.reussi && ins.certificatId ? <button type="button" className={`${btn} mt-3`} onClick={() => void cert()}>Télécharger mon certificat (PDF)</button> : null}</div>}
-        </section>)}
+      {ins && quizzes.length ? <div ref={quizRef} tabIndex={-1} className="scroll-mt-4 space-y-4 outline-none">{quizzes.map((q) => { const etat = ins.quizzes.find((x) => x.quizId === q.id); return etat ? <QuizPanel key={q.id} p={p} quiz={q} etat={etat} ins={ins} onDone={() => d.reload()} onCert={() => void cert()} /> : null; })}</div> : null}
     </Shell>
+    </FileCtx.Provider>
   );
 }
 

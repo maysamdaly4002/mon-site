@@ -42,5 +42,22 @@ export const routes: Route[] = [
   /** Publique en API autonome (vérification par un tiers) ; dans Snapify, comme toute route d'administration, elle exige la session du CMS. */
   { method: 'GET', path: '/certificat/verifier', public: true, run: (s, _a, i) => s.verifyCertificat(i.code) },
 
+  { method: 'GET', path: '/audit', run: (s, a, i) => s.listAudit(a, i) },
+
   { method: 'POST', path: '/users/add', write: true, run: (s, a, i) => s.createUser(a, i) },
+
+  // Fichiers téléversés : init → chunk (répété) → finish ; lecture par morceaux (réservée aux inscrits et gestionnaires).
+  { method: 'POST', path: '/fichier/init', write: true, run: (s, a, i) => s.fichierInit(a, i) },
+  { method: 'POST', path: '/fichier/chunk', write: true, run: (s, a, i) => s.fichierChunk(a, i) },
+  { method: 'POST', path: '/fichier/finish', write: true, run: (s, a, i) => s.fichierFinish(a, i) },
+  { method: 'GET', path: '/fichier/lire', run: (s, a, i) => s.fichierRead(a, i) },
+  { method: 'GET', path: '/fichier/apercu', run: (s, a, i) => s.fichierApercu(a, i) },
+
+  // Invitations par e-mail (mot de passe temporaire).
+  { method: 'POST', path: '/invitation/add', write: true, run: (s, a, i) => s.inviteUser(a, i) },
+  { method: 'GET', path: '/invitations', run: (s, a) => s.listInvitations(a) },
+  { method: 'GET', path: '/invitation/modele', run: (s, a, i) => s.invitationModele(a, i) },
+  { method: 'POST', path: '/invitation/apercu', run: (s, a, i) => s.invitationApercu(a, i) },
+  { method: 'POST', path: '/invitation/renvoyer', write: true, run: (s, a, i) => s.resendInvitation(a, i) },
+  { method: 'POST', path: '/invitation/annuler', write: true, run: (s, a, i) => s.cancelInvitation(a, i) },
 ];

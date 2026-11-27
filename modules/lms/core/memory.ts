@@ -18,6 +18,7 @@ export function memoryRepository(): LmsRepository {
   const repo: LmsRepository = {
     users: table(), courses: table(), chapters: table(), lessons: table(), quizzes: table(), questions: table(),
     enrollments: table(), progressions: table(), tentatives: table(), certificats: table(),
+    invitations: table(), fichiers: table(), fichierChunks: table(), audit: table(),
     async transaction(fn) { return fn(repo); },
   };
   return repo;

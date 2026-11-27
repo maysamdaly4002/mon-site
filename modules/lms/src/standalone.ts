@@ -2,9 +2,11 @@ import http from 'node:http';
 import pg from 'pg';
 import { LmsError } from '../core/errors';
 import { verifyToken } from '../core/auth';
+import { brevoMailer } from '../core/mailer';
 import { LmsService } from '../core/services';
 import { postgresRepository } from '../adapters/postgres/repository';
 import { routes } from './routes';
+import { makeLimiter } from './public-api';
 
 /**
  * API REST autonome (base relationnelle + authentification) : node:http, sans framework.
@@ -14,6 +16,8 @@ import { routes } from './routes';
 const secret = process.env.LMS_JWT_SECRET ?? '';
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL manquant');
 if (secret.length < 32) throw new Error('LMS_JWT_SECRET manquant ou trop court (32 caractères minimum)');
+// Les valeurs d'exemple (README, .env.example) dépassent 32 caractères mais sont publiques : un jeton signé avec elles serait falsifiable.
+if (/remplacez|une-longue-valeur|changeme|change-me|example|exemple|0123456789/i.test(secret) || new Set(secret).size < 10) throw new Error('LMS_JWT_SECRET est une valeur d’exemple ou trop prévisible : générez-en une (node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'base64url\'))")');
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   max: Number(process.env.PGPOOL_MAX ?? 10),
@@ -22,9 +26,15 @@ const pool = new pg.Pool({
   statement_timeout: 15_000,
 });
 // Une connexion inactive coupée par la base (redémarrage, Neon qui s'endort) ne doit pas faire tomber le processus.
-pool.on('error', (e) => console.error('[pg] connexion inactive perdue :', e.message));
+pool.on('error', (e: Error) => console.error('[pg] connexion inactive perdue :', e.message));
+// E-mails d'invitation : Brevo (API HTTP) si BREVO_API_KEY et LMS_SENDER_EMAIL sont renseignés ; sinon inviter est refusé avec un message clair.
+const mailer = process.env.BREVO_API_KEY && process.env.LMS_SENDER_EMAIL
+  ? brevoMailer({ apiKey: process.env.BREVO_API_KEY, senderEmail: process.env.LMS_SENDER_EMAIL, senderName: process.env.LMS_SENDER_NAME, endpoint: process.env.BREVO_API_URL })
+  : null;
 const lms = new LmsService(postgresRepository(pool), {
   jwtSecret: secret,
+  mailer: () => mailer, loginUrl: () => process.env.LMS_LOGIN_URL ?? '', platformName: () => process.env.LMS_PLATFORM_NAME ?? 'la plateforme de formation',
+  allowedDomains: () => (process.env.LMS_ALLOWED_DOMAINS ?? '').split(',').map((d) => d.trim()).filter(Boolean),
   branding: () => ({ organisation: process.env.LMS_ORGANISATION, signataire: process.env.LMS_SIGNATORY, verifyBase: process.env.LMS_VERIFY_URL }),
 });
 
@@ -46,13 +56,17 @@ async function readJson(req: http.IncomingMessage, max = 1_000_000): Promise<Rec
   try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8')); return v && typeof v === 'object' ? v : {}; } catch { throw new LmsError('validation', 'JSON invalide'); }
 }
 
-/** Anti-force-brute minimal : 8 tentatives de connexion / minute / (IP + e-mail). */
-const tries = new Map<string, { n: number; reset: number }>();
-const limited = (key: string) => {
-  const now = Date.now();
-  if (tries.size > 5000) for (const [k, v] of tries) if (v.reset < now) tries.delete(k); // pas de croissance sans limite
-  const t = tries.get(key); if (!t || t.reset < now) { tries.set(key, { n: 1, reset: now + 60_000 }); return false; } return ++t.n > 8;
-};
+/** Adresse du client. Derrière un reverse proxy (LMS_TRUST_PROXY=1) : dernière valeur de X-Forwarded-For, celle que AJOUTE le proxy de confiance
+ *  (les valeurs précédentes sont fournies par le client et falsifiables). Sinon : l'adresse de la connexion. */
+const trustProxy = process.env.LMS_TRUST_PROXY === '1';
+const clientIp = (req: http.IncomingMessage) => (trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)?.trim() : '') || req.socket.remoteAddress || 'unknown';
+/** Anti-force-brute : par (IP + e-mail) 8/min, par IP 30/min (essais d'e-mails en série), par e-mail 20/min (attaque distribuée sur un compte).
+ *  Chaque limiteur renvoie true quand la requête est AUTORISÉE. */
+const allowLoginPair = makeLimiter(8, 60_000), allowLoginIp = makeLimiter(30, 60_000), allowLoginEmail = makeLimiter(20, 60_000);
+const allowPassword = makeLimiter(8, 60_000), allowVerify = makeLimiter(20, 60_000);
+/** Écritures sérialisées (comme `ctx.lock` dans Snapify) : une seule instance de l'API → pas de course lecture-puis-écriture (tentatives, inscriptions…). */
+let chain: Promise<unknown> = Promise.resolve();
+const serialized = <T,>(fn: () => Promise<T>): Promise<T> => { const run = chain.then(() => fn()); chain = run.catch(() => undefined); return run; };
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -63,19 +77,37 @@ const server = http.createServer(async (req, res) => {
     const body = req.method === 'POST' ? await readJson(req) : {};
     const query = Object.fromEntries(url.searchParams);
 
+    const ip = clientIp(req);
+    /** Jeton valide ET compte relu en base : un compte annulé ou rétrogradé perd ses droits tout de suite (pas d'attente de l'expiration du jeton). */
+    const authenticate = async () => {
+      const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+      if (!bearer) { fail(res, 401, 'unauthenticated', 'Authentification requise'); return null; }
+      try { return await lms.actorFor(verifyToken(bearer, secret).id); }
+      catch (e) { if (e instanceof LmsError) { fail(res, 401, 'unauthenticated', 'Session invalide ou expirée'); return null; } throw e; }
+    };
     if (req.method === 'POST' && path === '/auth/login') {
-      if (limited(`${req.socket.remoteAddress}|${String(body.email).toLowerCase()}`)) return fail(res, 429, 'rate_limited', 'Trop de tentatives, réessayez dans une minute');
-      try { const { token, actor } = await lms.login(String(body.email ?? ''), String(body.password ?? '')); return send(res, 200, { token, actor }); }
+      const email = String(body.email ?? '').trim().toLowerCase().slice(0, 254);
+      if (!allowLoginIp(ip) || !allowLoginEmail(email) || !allowLoginPair(`${ip}|${email}`)) return fail(res, 429, 'rate_limited', 'Trop de tentatives, réessayez dans une minute');
+      try { const { token, actor, mustChangePassword } = await lms.login(String(body.email ?? ''), String(body.password ?? '')); return send(res, 200, { token, actor, mustChangePassword }); }
       catch (e) { if (e instanceof LmsError && e.code === 'forbidden') return fail(res, 401, 'unauthenticated', e.message); throw e; }
+    }
+    // Changement de mot de passe : la SEULE route accessible avec une session « mot de passe temporaire » (première connexion d'un invité).
+    if (req.method === 'POST' && path === '/auth/password') {
+      const who = await authenticate(); if (!who) return;
+      if (!allowPassword(`${ip}|${who.id}`)) return fail(res, 429, 'rate_limited', 'Trop de tentatives, réessayez dans une minute');
+      const { token, actor } = await lms.changePassword(who, { ancien: body.ancien, nouveau: body.nouveau });
+      return send(res, 200, { token, actor });
     }
     const route = routes.find((r) => r.method === req.method && r.path === path);
     if (!route) return fail(res, 404, 'not_found', 'Route inconnue');
-    if (route.public) return send(res, 200, await route.run(lms, { id: 'public', nom: 'Public', role: 'auditeur' }, { ...query, ...body }));
-    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
-    if (!bearer) return fail(res, 401, 'unauthenticated', 'Authentification requise');
-    let actor; try { actor = verifyToken(bearer, secret); } catch { return fail(res, 401, 'unauthenticated', 'Session invalide ou expirée'); }
+    if (route.public) {
+      if (!allowVerify(ip)) return fail(res, 429, 'rate_limited', 'Trop de vérifications : réessayez dans une minute');
+      return send(res, 200, await route.run(lms, { id: 'public', nom: 'Public', role: 'auditeur' }, { ...query, ...body }));
+    }
+    const actor = await authenticate(); if (!actor) return;
+    if (actor.mustChangePassword) return fail(res, 403, 'password_change_required', 'Changez d’abord votre mot de passe temporaire (POST /api/auth/password)');
 
-    const out: any = await route.run(lms, actor, { ...query, ...body });
+    const out: any = route.write ? await serialized(() => route.run(lms, actor, { ...query, ...body })) : await route.run(lms, actor, { ...query, ...body });
     if (route.pdf) return send(res, 200, Buffer.from(out.base64, 'base64'), 'application/pdf');
     return send(res, 200, out);
   } catch (e) {

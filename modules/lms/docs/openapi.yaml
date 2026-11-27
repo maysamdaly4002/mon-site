@@ -153,8 +153,8 @@ paths:
                 courseId: { description: "" }
                 chapterId: { description: "" }
                 titre: { description: "" }
-                type: { description: "texte | video | lien" }
-                contenu: { description: "texte, ou adresse https:// ; un texte peut rester vide si la leçon a au moins un média" }
+                type: { description: "texte | video | lien | fichier (PDF, Word, PowerPoint ou vidéo téléversé via /fichier/init → chunk → finish)" }
+                contenu: { description: "texte, adresse https://, ou identifiant du fichier PDF/Word téléversé (type fichier) ; un texte peut rester vide si la leçon a au moins un média" }
                 medias:
                   type: array
                   maxItems: 20
@@ -194,7 +194,7 @@ paths:
         '409': { description: Conflit métier }
   /quiz/save:
     post:
-      summary: "Crée ou met à jour le quiz final du cours (seuil %, tentatives max, 0 = illimité)"
+      summary: "Crée ou met à jour le quiz d'un chapitre (chapterId) ou le quiz final du cours (sans chapterId) — seuil % (70 par défaut), tentatives max (0 = illimité)"
       tags: [quiz]
       requestBody:
         content:
@@ -203,6 +203,7 @@ paths:
               type: object
               properties:
                 courseId: { description: "" }
+                chapterId: { description: "facultatif : quiz de ce chapitre ; absent = quiz final" }
                 titre: { description: "" }
                 seuil: { description: "1-100" }
                 tentativesMax: { description: "0-20" }
@@ -212,6 +213,177 @@ paths:
         '401': { description: Non authentifié }
         '403': { description: Droits insuffisants }
         '404': { description: Introuvable }
+        '409': { description: Conflit métier }
+  /fichier/init:
+    post:
+      summary: "Déclare un fichier à téléverser (nom, taille) — type déduit de l'extension, limites par type"
+      tags: [fichiers]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                courseId: { description: "" }
+                nom: { description: "mp4, mov, webm, pdf, docx, png, jpg, gif, webp" }
+                taille: { description: "octets" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /fichier/chunk:
+    post:
+      summary: "Envoie un morceau (256 Kio, base64) ; renvoyer un morceau l'écrase"
+      tags: [fichiers]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { description: "" }
+                index: { description: "0..nbChunks-1" }
+                data: { description: "base64" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /fichier/finish:
+    post:
+      summary: "Assemble, vérifie le contenu (signature, antivirus), calcule le SHA-256"
+      tags: [fichiers]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { description: "" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /fichier/lire:
+    get:
+      summary: "Lit un morceau d'un fichier prêt (inscrits et gestionnaires seulement, vérifié à chaque morceau)"
+      tags: [fichiers]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /fichier/apercu:
+    get:
+      summary: "Aperçu texte d'un fichier .docx ou .pptx (paragraphes ; pour un .pptx : « Diapositive N » puis le texte de chaque diapositive)"
+      tags: [fichiers]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /invitation/add:
+    post:
+      summary: "Invite par e-mail (mot de passe temporaire de 7 jours dans l'API autonome) ; e-mail déjà connu = inscription seulement"
+      tags: [invitations]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { description: "" }
+                nom: { description: "" }
+                role: { description: "apprenant (défaut) ; autres rôles : administrateur seulement" }
+                courseIds: { description: "cours publiés à ouvrir" }
+                langue: { description: "fr | en | ar" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /audit:
+    get:
+      summary: "Journal d'audit (administrateur et auditeur), du plus récent au plus ancien"
+      tags: [audit]
+      parameters:
+        - { name: courseId, in: query, required: false, schema: { type: string } }
+        - { name: action, in: query, required: false, schema: { type: string }, description: "ex. cours.statut, invitation.annuler" }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        '200': { description: "Liste d'entrées (id, createdAt, acteurId, acteurNom, acteurRole, action, cible, cibleId, courseId, detail)", content: { application/json: { schema: { type: array, items: { type: object } } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+  /invitations:
+    get:
+      summary: "Liste des invitations (toutes pour l'administrateur, les siennes pour un formateur)"
+      tags: [invitations]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /invitation/renvoyer:
+    post:
+      summary: "Renvoie l'invitation avec un NOUVEAU mot de passe temporaire"
+      tags: [invitations]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { description: "" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /invitation/annuler:
+    post:
+      summary: "Annule l'invitation : le compte invité ne peut plus se connecter"
+      tags: [invitations]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { description: "" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
+        '409': { description: Conflit métier }
+  /auth/password:
+    post:
+      summary: "Change le mot de passe (seule route permise avec une session « mot de passe temporaire ») ; renvoie une session normale"
+      tags: [auth]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ancien: { description: "" }
+                nouveau: { description: "10 caractères minimum, une lettre et un chiffre" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        '400': { description: Validation }
+        '401': { description: Non authentifié }
+        '403': { description: Droits insuffisants }
         '409': { description: Conflit métier }
   /question/save:
     post:

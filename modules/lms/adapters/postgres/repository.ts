@@ -4,6 +4,7 @@ import type { LmsRepository, Table } from '../../core/repository';
 
 // DATE → 'AAAA-MM-JJ' ; TIMESTAMPTZ → ISO UTC (stable : le hash du certificat en dépend).
 pg.types.setTypeParser(1082, (v) => v);
+pg.types.setTypeParser(20, (v) => Number(v)); // BIGINT (taille des fichiers, ≤ 2 Go) → nombre, pas texte
 pg.types.setTypeParser(1184, (v) => new Date(v).toISOString());
 
 /** Toutes les valeurs passent par des paramètres ($1, $2…) ; les noms de tables/colonnes viennent d'une liste blanche, jamais de l'extérieur. */
@@ -11,9 +12,9 @@ type Q = { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const snake = (k: string) => k.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`);
 /** Identifiants de personnes : texte libre (UUID d'utilisateur, identifiant du CMS ou « inv_… »), pas des UUID de ligne. */
-const TEXT_IDS = new Set(['apprenantId', 'instructeurId']);
+const TEXT_IDS = new Set(['apprenantId', 'instructeurId', 'invitedBy', 'envoyePar', 'userId', 'acteurId', 'cibleId']);
 const isUuidKey = (k: string) => k === 'id' || (k.endsWith('Id') && !TEXT_IDS.has(k));
-const JSON_KEYS = new Set(['choix', 'bonnes', 'reponses', 'medias']);
+const JSON_KEYS = new Set(['choix', 'bonnes', 'reponses', 'medias', 'courseIds']);
 const ser = (k: string, v: unknown) => (JSON_KEYS.has(k) && v !== null && v !== undefined ? JSON.stringify(v) : v);
 
 function table<E extends { id: string; createdAt: string }>(q: Q, name: string, keys: string): Table<E> {
@@ -62,16 +63,20 @@ function table<E extends { id: string; createdAt: string }>(q: Q, name: string, 
 function build(q: Q, pool: pg.Pool | null): LmsRepository {
   const t = <E extends { id: string; createdAt: string }>(name: string, keys: string) => table<E>(q, name, keys);
   const repo: LmsRepository = {
-    users: t('users', 'email nom role passwordHash'),
+    users: t('users', 'email nom role passwordHash statut mustChangePassword passwordExpiresAt invitedBy lastLoginAt'),
     courses: t('courses', 'titre description niveau statut instructeurId instructeurNom meetUrl meetHoraire feedbackUrl'),
     chapters: t('chapters', 'courseId titre position archive'),
     lessons: t('lessons', 'courseId chapterId titre type contenu medias dureeMin position archive'),
-    quizzes: t('quizzes', 'courseId titre seuil tentativesMax'),
+    quizzes: t('quizzes', 'courseId titre seuil tentativesMax kind chapterId'),
     questions: t('questions', 'quizId courseId enonce choix bonnes position archive'),
     enrollments: t('enrollments', 'courseId apprenantId apprenantNom apprenantEmail inscritPar inscritAt statut termineAt'),
     progressions: t('progressions', 'enrollmentId courseId apprenantId lessonId faitAt saisiPar'),
     tentatives: t('tentatives', 'quizId courseId enrollmentId apprenantId numero passeAt score reussi reponses'),
     certificats: t('certificats', 'courseId apprenantId apprenantNom coursTitre code delivreAt hash'),
+    invitations: t('invitations', 'email nom role courseIds langue userId invitedBy invitedByNom invitedAt expiresAt lastSentAt statut emailStatut emailErreur activatedAt envois sujet message'),
+    fichiers: t('fichiers', 'courseId nom mime kind taille nbChunks statut sha256 envoyePar envoyeParNom'),
+    fichierChunks: t('fichier_chunks', 'fichierId idx data'),
+    audit: t('audit_log', 'acteurId acteurNom acteurRole action cible cibleId courseId detail'),
     async transaction(fn) {
       if (!pool) return fn(repo); // déjà dans une transaction
       const c = await pool.connect();

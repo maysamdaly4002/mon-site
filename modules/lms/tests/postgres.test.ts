@@ -112,3 +112,15 @@ pgTest('médias de leçon : aller-retour JSON dans l’ordre ; la base refuse el
     await assert.rejects(ins({ type: 'image', url: 'https://exemple.tn/a.png' }), /check|array/i); // un objet seul n'est pas un tableau
   } finally { await pool.end(); }
 });
+
+pgTest('audit_log : écriture seule (UPDATE et DELETE refusés, même en SQL direct) et lecture par cours', async () => {
+  const lms = await makeService();
+  const c = await lms.createCourse(admin, { titre: 'Cours audité' });
+  const [row] = await lms.listAudit(admin, { courseId: c.id });
+  assert.equal(row.action, 'cours.creer');
+  const pool = new pg.Pool({ connectionString: url });
+  try {
+    await assert.rejects(pool.query('UPDATE audit_log SET detail = $1', ['falsifié']), /écriture seule/);
+    await assert.rejects(pool.query('DELETE FROM audit_log'), /écriture seule/);
+  } finally { await pool.end(); }
+});

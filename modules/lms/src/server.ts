@@ -1,6 +1,7 @@
 import { defineServerModule, type ModuleRequest } from '@snapify/sdk';
 import { LmsError } from '../core/errors';
 import { LmsService } from '../core/services';
+import { brevoMailer } from '../core/mailer';
 import { snapifyRepository } from '../adapters/snapify/repository';
 import type { Actor } from '../core/types';
 import { routes, type Input } from './routes';
@@ -29,13 +30,21 @@ async function run(fn: () => Promise<unknown>): Promise<Envelope> {
   catch (e) {
     if (e instanceof LmsError) return { ok: false, error: { code: e.code, message: e.message, details: e.details } };
     console.error('[lms]', e);
-    return { ok: false, error: { code: 'internal', message: 'Erreur interne' } };
+    return { ok: false, error: { code: 'internal', message: 'Erreur interne' } }; // le détail reste dans le journal du serveur
   }
 }
 
-export default defineServerModule<{ openEnrollment?: boolean; linkByEmail?: boolean; organizationName?: string; signatory?: string; siteUrl?: string }>({
+type Settings = { openEnrollment?: boolean; linkByEmail?: boolean; organizationName?: string; signatory?: string; siteUrl?: string; brevoApiKey?: string; senderEmail?: string; senderName?: string; allowedDomains?: string };
+export default defineServerModule<Settings>({
   activate(ctx) {
     const lms = new LmsService(snapifyRepository((name) => ctx.db.collection(name) as any), {
+      // Invitations : dans Snapify les apprenants créent leur compte sur le site (Espace client) → pas de mot de passe généré ici ;
+      // l'e-mail les invite à s'inscrire avec la même adresse, et leurs cours sont déjà réservés (réglage « linkByEmail »).
+      provisionAccounts: false,
+      mailer: () => { const s = ctx.settings(); const key = String(s.brevoApiKey ?? '').trim(), from = String(s.senderEmail ?? '').trim(); return key && from ? brevoMailer({ apiKey: key, senderEmail: from, senderName: String(s.senderName ?? '') }) : null; },
+      loginUrl: () => { const site = String(ctx.settings().siteUrl ?? '').trim().replace(/\/+$/, ''); return site ? `${site}/compte/` : ''; },
+      platformName: () => String(ctx.settings().organizationName ?? '').trim() || 'la plateforme de formation',
+      allowedDomains: () => String(ctx.settings().allowedDomains ?? '').split(',').map((d) => d.trim()).filter(Boolean),
       // Habillage du certificat PDF : réglages « Certificat » du module (lus à chaque génération).
       branding: () => {
         const s = ctx.settings();

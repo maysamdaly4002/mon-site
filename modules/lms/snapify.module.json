@@ -1,8 +1,8 @@
 {
   "id": "local.lms",
   "name": "Formation en ligne (LMS)",
-  "version": "1.2.1",
-  "description": "Learning Management System : cours (chapitres, leçons texte/vidéo/lien avec plusieurs médias : vidéos, images, documents, liens), séances en direct Google Meet, inscriptions, progression, quiz notés par le serveur et certificats PDF vérifiables avec QR code.",
+  "version": "1.6.0",
+  "description": "Learning Management System : cours (chapitres, leçons texte/vidéo/lien avec plusieurs médias : vidéos, images, documents, liens), séances en direct Google Meet, inscriptions, progression, un quiz par chapitre et un quiz final notés par le serveur (70 % par défaut), fichiers téléversés (vidéo, PDF, DOCX, PPTX, image), invitations par e-mail et certificats PDF vérifiables avec QR code.",
   "author": {
     "name": "Candidat"
   },
@@ -43,6 +43,11 @@
       "id": "inscriptions",
       "label": "Inscriptions et suivi",
       "icon": "users"
+    },
+    {
+      "id": "invitations",
+      "label": "Invitations",
+      "icon": "mail"
     },
     {
       "id": "certificats",
@@ -120,6 +125,41 @@
       "help": "Permet d’imprimer un lien de vérification cliquable sur le certificat, par ex. https://www.mon-site.tn",
       "default": "",
       "maxLength": 200
+    },
+    {
+      "key": "brevoApiKey",
+      "type": "text",
+      "group": "Invitations par e-mail",
+      "label": "Clé API Brevo",
+      "help": "Même service que le module newsletter. Sans clé, l’envoi d’invitations est refusé.",
+      "default": "",
+      "maxLength": 200
+    },
+    {
+      "key": "senderEmail",
+      "type": "text",
+      "group": "Invitations par e-mail",
+      "label": "Adresse d’expédition",
+      "help": "Doit être un expéditeur validé dans Brevo.",
+      "default": "",
+      "maxLength": 200
+    },
+    {
+      "key": "senderName",
+      "type": "text",
+      "group": "Invitations par e-mail",
+      "label": "Nom d’expéditeur",
+      "default": "",
+      "maxLength": 80
+    },
+    {
+      "key": "allowedDomains",
+      "type": "text",
+      "group": "Invitations par e-mail",
+      "label": "Domaines autorisés (facultatif)",
+      "help": "Séparés par des virgules, ex. iset.tn, fac.tn. Vide = tous.",
+      "default": "",
+      "maxLength": 300
     }
   ]
 }

@@ -18,11 +18,12 @@ if (process.env.TEST_DATABASE_URL) {
   after(() => pool!.end());
 }
 export async function makeService(opts: ServiceOptions = {}) {
-  const o = { jwtSecret: 'test-secret', ...opts };
+  // Les jeux de test publient des cours sans quiz : la règle « tous les quiz obligatoires » est testée à part (tests/quiz-required.test.ts).
+  const o = { jwtSecret: 'test-secret', requireQuizzes: false, ...opts };
   if (process.env.TEST_BACKEND === 'snapify') return new LmsService(snapifyRepository(fakeCollections()), o);
   if (!pool) return new LmsService(memoryRepository(), o);
   await migrate(pool);
-  await pool.query('TRUNCATE certificats, tentatives, progressions, enrollments, questions, quizzes, lessons, chapters, courses, users RESTART IDENTITY CASCADE');
+  await pool.query('TRUNCATE audit_log, invitations, fichier_chunks, fichiers, certificats, tentatives, progressions, enrollments, questions, quizzes, lessons, chapters, courses, users RESTART IDENTITY CASCADE');
   return new LmsService(postgresRepository(pool), o);
 }
 /** Horloge contrôlable. */

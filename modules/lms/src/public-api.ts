@@ -64,7 +64,10 @@ export function publicRoutes(lms: LmsService, deps: PublicDeps, now: () => numbe
       return { id: e.id, courseId: e.courseId };
     } },
     { method: 'POST', path: '/public/lecon/terminer', write: true, run: async (req) => lms.completeLesson(await need(req), { enrollmentId: str(req.body?.enrollmentId), lessonId: str(req.body?.lessonId) }) },
-    { method: 'POST', path: '/public/quiz/soumettre', write: true, run: async (req) => lms.submitQuiz(await need(req), { enrollmentId: str(req.body?.enrollmentId), reponses: req.body?.reponses }) },
+    { method: 'POST', path: '/public/quiz/soumettre', write: true, run: async (req) => lms.submitQuiz(await need(req), { enrollmentId: str(req.body?.enrollmentId), ...(req.body?.quizId ? { quizId: str(req.body.quizId) } : {}), reponses: req.body?.reponses }) },
+    // Fichiers téléversés : lus par morceaux, après vérification de l'inscription À CHAQUE morceau (le cœur refuse les non-inscrits).
+    { method: 'GET', path: '/public/fichier/lire', run: async (req) => lms.fichierRead(await need(req), { id: str(req.query.id), index: str(req.query.index) || '0' }) },
+    { method: 'GET', path: '/public/fichier/apercu', run: async (req) => lms.fichierApercu(await need(req), { id: str(req.query.id) }) },
     { method: 'GET', path: '/public/certificats', run: async (req) => lms.listCertificats(await need(req)) },
     { method: 'GET', path: '/public/certificat/pdf', run: async (req) => lms.certificatPdf(await need(req), str(req.query.id)) },
     { method: 'GET', path: '/public/certificat/verifier', run: async (req) => {
